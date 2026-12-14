@@ -1,0 +1,113 @@
+#ORM Model
+
+import os
+from dotenv import load_dotenv
+from fastapi import FastAPI, HTTPException, Depends
+from sqlmodel import SQLModel, Field, Session, create_engine, select
+from database import create_db_and_tables, get_session
+
+load_dotenv()
+
+engine = create_engine(os.getenv("DATABASE_ORM_URL"))
+
+class Secret(SQLModel, table=True):
+    __tablename__ = "secrets"  # Required: matches your existing table name
+    id: int | None = Field(default=None, primary_key=True)
+    secret: str
+
+class SecretInput(SQLModel):
+    secret: str  # Keeps request and response field names consistent
+
+from auth import create_access_token, hash_password, verify_password, decode_access_token
+
+class User(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    email: str = Field(unique=True, index=True)
+    hashed_password: str | None = None
+
+class UserInput(SQLModel):
+    email: str
+    password: str
+
+create_db_and_tables()
+app = FastAPI()
+
+@app.post("/register", status_code=201)
+def register(user: UserInput, session: Session = Depends(get_session)):
+    # 1. Check if email is already taken
+    existing = session.exec(select(User).where(User.email == user.email)).first()
+    if existing:
+        raise HTTPException(status_code=400, detail="Email already registered")
+    
+    db_user = User(
+        email=user.email,
+        hashed_password=hash_password(user.password),
+    )
+    session.add(db_user)
+    session.commit()
+    session.refresh(db_user)
+    return {"id": db_user.id, "email": db_user.email}
+
+@app.post("/login")
+def login(user: UserInput, session: Session = Depends(get_session)):
+    db_user = session.exec(select(User).where(User.email == user.email)).first()
+    if not db_user:
+        raise HTTPException(status_code=400, detail="User doesn't exist, try registering to begin with")
+    if not verify_password(user.password, db_user.hashed_password):
+        raise HTTPException(status_code=401, detail="Invalid Credentials")
+
+    token = create_access_token(db_user.id)
+    return {"access_token": token, "token_type": "bearer"}
+    
+@app.get("/secrets")
+def get_all_secrets(session: Session = Depends(get_session)):
+    statement = select(Secret).order_by(Secret.id)
+    return session.exec(statement).all()
+
+@app.get("/secrets/{id}")
+def get_secret(id: int, session: Session = Depends(get_session)):
+    db_secret = session.get(Secret, id)
+    if db_secret is None:
+        raise HTTPException(status_code=404, detail="Secret not found")
+    return db_secret
+
+@app.post("/secrets", status_code=201)
+def create_secret(payload: SecretInput, session: Session = Depends(get_session)):
+    new_secret = Secret(secret=payload.secret)
+    session.add(new_secret)
+    session.commit()
+    session.refresh(new_secret)  # Pulls the generated `id` back from Postgres
+    return new_secret
+
+@app.put("/secrets/{id}")
+def update_secret(id: int, payload: SecretInput, session: Session = Depends(get_session)):
+    db_secret = session.get(Secret, id)
+    if db_secret is None:
+        raise HTTPException(status_code=404, detail="Secret not found")
+    db_secret.secret = payload.secret
+    session.add(db_secret)
+    session.commit()
+    session.refresh(db_secret)
+    return db_secret
+        
+@app.delete("/secrets/{id}")
+def delete_secret(id: int, session: Session = Depends(get_session)):
+    db_secret = session.get(Secret, id)
+    if db_secret is None:
+        raise HTTPException(status_code=404, detail="Secret not found")
+    session.delete(db_secret)
+    session.commit()
+    return {"message": "Secret deleted"}
+
+
+"""
+GET /secrets/{id}: Call session.get(Secret, id). If it is None, raise 404; otherwise return it.
+PUT /secrets/{id}: Fetch the row with session.get(Secret, id). If None, raise 404. Update db_secret.secret = payload.secret, then session.add(db_secret), session.commit(), session.refresh(db_secret), and return db_secret.
+DELETE /secrets/{id}: Fetch the row with session.get(Secret, id). If None, raise 404. Call session.delete(db_secret), then session.commit(), and return {"message": "Secret deleted"}.
+
+{
+  "access_token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIiwiZXhwIjoxNzk3MjQwNTM0fQ.dKCK45WM6F3X-uKD7HFgZIX-F7-oWvftc5xCHH1if60",
+  "token_type": "bearer"
+}
+
+"""
