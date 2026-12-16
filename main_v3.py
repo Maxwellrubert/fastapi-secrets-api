@@ -1,4 +1,4 @@
-#ORM Model
+#ORM Model - After Auth
 
 import os
 from dotenv import load_dotenv
